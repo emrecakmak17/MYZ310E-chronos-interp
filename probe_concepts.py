@@ -37,13 +37,13 @@ CONFIG = {
     "device": "cpu",
     "mu": 100.0,
     "sigma": 1.0,              # trend serilerinin gürültüsü
-    "context_length": 200,
+    "context_length": 200,probe_concepts.py varsayılanı düzeltildi; Sunum I PDF'i son hâline güncellendi (22 slayt)
     "n_regression": 600,
     "n_per_class": 300,
     "batch_size": 100,
     "cv_folds": 5,
     "seed": 0,
-    "random_weights": True,   # True: eğitilmemiş aynı mimari (kontrol)
+    "random_weights": False,   # True: eğitilmemiş aynı mimari (kontrol)
 }
 
 CONCEPTS = {
