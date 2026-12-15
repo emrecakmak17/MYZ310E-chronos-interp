@@ -37,12 +37,20 @@ Sürüm geçmişi (sonuç dosyaları results/ altında):
   v2'yi tekrar üretmek için: CONFIG["tail"] = 20.
 
 Fonksiyonlar attn_pattern.py'den alınır (aynı klasörde olmalı).
-Çalıştırma: aşağıda RUN = "tiny" | "small" | "base" seç, sağ tık -> Run.
-Süre: tiny ~30 dk, small ~3–5 saat, base ~8–12 saat (kaba tahmin).
+Çalıştırma:
+  PyCharm (sağ tık -> Run): RUN = "tiny" çalışır (varsayılan, Mac CPU'da ~30 dk).
+  Komut satırı / Colab:     python activation_patching.py small   (ya da base, large)
+  Model adı komut satırından verilince dosyayı elle değiştirmeye gerek kalmaz.
+  GPU varsa (Colab) otomatik kullanılır. small/base/large Colab GPU'sunda çalıştırıldı:
+  8 GB RAM'li Mac'te small bile belleği doldurup takasa düşüyor.
+Büyük modellerde (large) head head patching yapılmaz (384 head); sadece hafıza taraması ve
+katman katman patching (her katmanın kontrolüyle) yapılır.
 """
 
 import json
 import os
+import sys
+import time
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -52,7 +60,7 @@ from scipy.stats import spearmanr
 import attn_pattern
 
 CONFIG = {
-    "device": "cpu",
+    "device": "auto",     # "auto": GPU (cuda) varsa onu, yoksa CPU
     "mu": 100.0,
     "sigma": 1.0,
     "rho_clean": 0.5,
@@ -62,28 +70,35 @@ CONFIG = {
     "horizon": 10,
     "num_samples": 50,
     "n_test": 100,
-    "predict_batch": 20,
+    "predict_batch": 20,  # aynı anda işlenen seri sayısı; büyük modellerde bellek için küçültülür
     "seeds": [0, 1, 2],
-    "per_head_control": True,   # base/large için False: head başına kontrolü atla (süre ~yarıya iner)
+    "per_head": True,           # False: head head patching atlanır, sadece katman katman (large için)
+    "per_head_control": True,   # False: head başına kontrolü atla (süre ~yarıya iner)
     "last_k": 5,          # attention ölçüleri için (attn_pattern.py ile aynı)
     "same_bin": 2,
 }
 
-# Hangi modelde çalışacağını buradan seç: "tiny", "small" ya da "base".
+# Hangi modelde çalışacağı: "tiny", "small", "base" ya da "large".
+# Varsayılan tiny; diğerleri komut satırından verilir: python activation_patching.py base
 # Her modelin ayarları aşağıda; sonuçlar kendi adıyla kaydedilir, birbirinin üzerine yazmaz.
-RUN = "tiny"
+RUN = sys.argv[1] if len(sys.argv) > 1 else "tiny"
 
 PRESETS = {
     # 8M parametre, 4 katman × 4 head. ~30 dk.
     "tiny":  {"model": "amazon/chronos-t5-tiny",  "exp_name": "exp15c_activation_patching",
               "seeds": [0, 1, 2], "per_head_control": True},
-    # 46M parametre, 6 katman × 8 head. ~3–5 saat (bir gece).
+    # 46M parametre, 6 katman × 8 head.
     "small": {"model": "amazon/chronos-t5-small", "exp_name": "exp15c_activation_patching_small",
-              "seeds": [0, 1, 2], "per_head_control": True},
-    # 200M parametre, 12 katman × 12 head. Head başına kontrol kapalı, 1 seed. ~8–12 saat.
+              "seeds": [0, 1, 2], "per_head_control": True, "predict_batch": 4},
+    # 200M parametre, 12 katman × 12 head. Head başına kontrol kapalı (144 head; süre).
     "base":  {"model": "amazon/chronos-t5-base",  "exp_name": "exp15c_activation_patching_base",
-              "seeds": [0], "per_head_control": False},
+              "seeds": [0, 1, 2], "per_head_control": False, "predict_batch": 2},
+    # 710M parametre, 24 katman × 16 head. Sadece hafıza taraması + katman katman patching.
+    "large": {"model": "amazon/chronos-t5-large", "exp_name": "exp15c_activation_patching_large",
+              "seeds": [0, 1, 2], "per_head": False, "per_head_control": False, "predict_batch": 2},
 }
+if RUN not in PRESETS:
+    sys.exit(f"Bilinmeyen model '{RUN}'. Seçenekler: {', '.join(PRESETS)}")
 CONFIG.update(PRESETS[RUN])
 
 
@@ -165,7 +180,8 @@ class HeadPatcher:
         for i in range(0, len(z), batch_size):
             ctx = pipe._prepare_and_validate_context(context=torch.tensor(z[i:i + batch_size], dtype=torch.float32))
             ids, mask, _ = pipe.tokenizer.context_input_transform(ctx)
-            pipe.model.model.encoder(input_ids=ids, attention_mask=mask, return_dict=True)
+            dev = pipe.model.device
+            pipe.model.model.encoder(input_ids=ids.to(dev), attention_mask=mask.to(dev), return_dict=True)
         out = [torch.cat(c, 0) for c in self.capture]
         self.capture = None
         return out
@@ -233,26 +249,37 @@ def attention_distance(pipe, z, cfg):
     else:
         m.config._attn_implementation = "eager"
     attn_pattern._EOS["id"] = pipe.tokenizer.config.eos_token_id
-    with torch.no_grad():
-        att, ids, mask = attn_pattern.get_attentions(pipe, z)
-    res = attn_pattern.head_metrics(att, ids, mask, cfg)
-    return res["dist"]          # head_metrics zaten seri sayısına bölüyor
+    dev, total, bs = pipe.model.device, 0.0, 20
+    for i in range(0, len(z), bs):          # parça parça: attention matrisleri büyük modelde belleği doldurur
+        ctx = pipe._prepare_and_validate_context(context=torch.tensor(z[i:i + bs], dtype=torch.float32))
+        ids, mask, _ = pipe.tokenizer.context_input_transform(ctx)
+        with torch.no_grad():
+            out = m.encoder(input_ids=ids.to(dev), attention_mask=mask.to(dev), output_attentions=True, return_dict=True)
+        att = torch.stack(out.attentions, 1).float().cpu().numpy()      # (B, L, H, T, T)
+        res = attn_pattern.head_metrics(att, ids.numpy(), mask.numpy(), cfg)
+        total = total + res["dist"] * len(ids)                           # head_metrics seri sayısına bölüyor
+    return total / len(z)
 
 
 def main():
     cfg = CONFIG
+    if cfg["device"] == "auto":
+        cfg["device"] = "cuda" if torch.cuda.is_available() else "cpu"
+    t0 = time.time()
     from chronos import ChronosPipeline
     pipe = ChronosPipeline.from_pretrained(cfg["model"], device_map=cfg["device"], dtype=torch.float32)
     pat = HeadPatcher(pipe.model.model.encoder)
     L, H = pat.n_layers, pat.n_heads
     n, Lc = cfg["n_test"], cfg["context_length"]
-    print(f"== {cfg['exp_name']} | {cfg['model']} | {L} katman × {H} head", flush=True)
+    print(f"== {cfg['exp_name']} | {cfg['model']} | {L} katman × {H} head | cihaz: {cfg['device']}", flush=True)
 
-    print("\nHafıza taraması (~3–5 dk) ...", flush=True)
+    print("\nHafıza taraması ...", flush=True)
     sweep = memory_sweep(pipe, cfg)
+    print(f"   (geçen süre {(time.time() - t0) / 60:.1f} dk)", flush=True)
     print(f"\nPatching: ortak son {cfg['tail']} değer", flush=True)
 
-    res = {"clean": [], "corrupt": [], "head": [], "control": [], "layer": [], "all": [], "all_control": []}
+    res = {"clean": [], "corrupt": [], "head": [], "control": [], "layer": [], "layer_control": [],
+           "all": [], "all_control": []}
     for seed in cfg["seeds"]:
         rng = np.random.default_rng(seed)
         zc, zr, zr2, ac, ak = make_triplet(n, Lc, cfg["tail"], cfg["rho_clean"], rng)
@@ -276,9 +303,9 @@ def main():
             pat.targets = set()
             return (s_corr - s) / gap
 
-        head = np.zeros((L, H))
-        ctrl = np.zeros((L, H))
-        for li in range(L):
+        head = np.full((L, H), np.nan)
+        ctrl = np.full((L, H), np.nan)
+        for li in (range(L) if cfg["per_head"] else []):
             for h in range(H):
                 head[li, h] = run([(li, h)], src_clean)
                 ctrl[li, h] = run([(li, h)], src_ctrl) if cfg["per_head_control"] else np.nan
@@ -286,107 +313,134 @@ def main():
                   + ("   | kontrol: " + "  ".join(f"{ctrl[li, h]:+.2f}" for h in range(H)) if cfg["per_head_control"] else ""),
                   flush=True)
         layer = [run([(li, h) for h in range(H)], src_clean) for li in range(L)]
+        layer_c = [run([(li, h) for h in range(H)], src_ctrl) for li in range(L)]
         allh = run([(li, h) for li in range(L) for h in range(H)], src_clean)
         allc = run([(li, h) for li in range(L) for h in range(H)], src_ctrl)
-        print("   katman katman (4 head birlikte): " + "  ".join(f"k{li} {r:+.2f}" for li, r in enumerate(layer)))
-        print(f"   16 head birlikte: r = {allh:+.2f} | kontrol (başka random walk'tan): {allc:+.2f}", flush=True)
+        print(f"   katman katman ({H} head birlikte): " + "  ".join(f"k{li} {r:+.2f}" for li, r in enumerate(layer)))
+        print(f"   katman kontrol (başka random walk'tan):  " + "  ".join(f"k{li} {r:+.2f}" for li, r in enumerate(layer_c)))
+        print(f"   {L * H} head birlikte: r = {allh:+.2f} | kontrol (başka random walk'tan): {allc:+.2f}"
+              f" | geçen süre {(time.time() - t0) / 60:.1f} dk", flush=True)
         for k, v in [("clean", s_clean), ("corrupt", s_corr), ("head", head.tolist()), ("control", ctrl.tolist()),
-                     ("layer", layer), ("all", allh), ("all_control", allc)]:
+                     ("layer", layer), ("layer_control", layer_c), ("all", allh), ("all_control", allc)]:
             res[k].append(v)
 
-    # attention uzaklığı (Deneme 13'teki ölçü), temiz ve bozuk seriler birlikte
-    rng = np.random.default_rng(99)
-    c, r, _, _, _ = make_triplet(n, Lc, cfg["tail"], cfg["rho_clean"], rng)
-    dist = attention_distance(pipe, np.concatenate([c, r]), cfg)
+    # attention uzaklığı (Deneme 13'teki ölçü), temiz ve bozuk seriler birlikte; sadece head head analizde
+    per_head = cfg["per_head"]
+    if per_head:
+        rng = np.random.default_rng(99)
+        c, r, _, _, _ = make_triplet(n, Lc, cfg["tail"], cfg["rho_clean"], rng)
+        dist = attention_distance(pipe, np.concatenate([c, r]), cfg)
+    else:
+        dist = np.full((L, H), np.nan)
 
     head = np.array(res["head"])          # (seeds, L, H)
     ctrl = np.array(res["control"])
     hm, hs = head.mean(0), head.std(0)
-    cm, cs = ctrl.mean(0), ctrl.std(0)
-    if cfg["per_head_control"]:
+    cm = ctrl.mean(0)
+    lay, lay_s = np.mean(res["layer"], 0), np.std(res["layer"], 0)
+    lay_c, lay_cs = np.mean(res["layer_control"], 0), np.std(res["layer_control"], 0)
+    if per_head and cfg["per_head_control"]:
         noise = np.abs(ctrl).mean() + 2 * ctrl.std()
-    else:   # head başına kontrol yoksa: 16 head birlikte kontrolün büyüklüğü
-        noise = float(np.abs(res["all_control"]).mean())
-    rho_s, p_s = spearmanr(dist.ravel(), hm.ravel())
-
-    print(f"\n== Sonuç ({len(cfg['seeds'])} seed ortalaması)")
-    print(f"Temiz slope {np.mean(res['clean']):.3f}, bozuk slope {np.mean(res['corrupt']):.3f}")
-    print("Geri kazanım r (head başına, ortalama ± std):")
-    print("          " + "".join(f"head {h:<13}" for h in range(H)))
-    for li in range(L):
-        print(f"  katman {li} " + "".join(f"{hm[li, h]:+.2f} ±{hs[li, h]:.2f}     " for h in range(H)))
-    if cfg["per_head_control"]:
-        print(f"Kontrol (başka random walk'tan yama): ortalama |r| = {np.abs(cm).mean():.3f}; gürültü eşiği ≈ {noise:.3f}")
-    else:
-        print(f"Head başına kontrol kapalı; gürültü eşiği = 16 head birlikte kontrolün |r|'si ≈ {noise:.3f}")
-    if len(cfg["seeds"]) == 1:
-        print("Not: tek seed -> std hesaplanamıyor; 'güvenilir' listesi sadece gürültü eşiğine göre.")
-    print("Katman katman: " + "  ".join(f"k{li} {m:+.2f}" for li, m in enumerate(np.mean(res['layer'], 0))))
-    print(f"16 head birlikte: {np.mean(res['all']):+.2f} | kontrol: {np.mean(res['all_control']):+.2f}")
-    li, h = np.unravel_index(hm.argmax(), (L, H))
-    print(f"En büyük geri kazanım: katman {li}, head {h}: r = {hm[li, h]:+.2f} (attention uzaklığı {dist[li, h]:.1f})")
-    print(f"k0h2: r = {hm[0, 2]:+.2f} ±{hs[0, 2]:.2f} (attention uzaklığı {dist[0, 2]:.1f})")
-    hits = [f"k{a}h{b} ({hm[a, b]:+.2f})" for a, b in zip(*np.where((hm > noise) & (hm > 2 * hs)))]
-    print("Güvenilir geri kazanım (r > gürültü eşiği ve > 2 std): " + (", ".join(hits) if hits else "yok"))
+        noise_txt = f"head başına kontrol: ortalama |r| = {np.abs(cm).mean():.3f}; gürültü eşiği ≈ {noise:.3f}"
+    else:   # head başına kontrol yoksa: katman kontrollerinin büyüklüğü
+        lc = np.array(res["layer_control"])
+        noise = float(np.abs(lc).mean() + 2 * lc.std())
+        noise_txt = f"head başına kontrol yok; gürültü eşiği = katman kontrollerinden ≈ {noise:.3f}"
+    rho_s, p_s = spearmanr(dist.ravel(), hm.ravel()) if per_head else (np.nan, np.nan)
     gap_m = np.mean(np.array(res["corrupt"]) - np.array(res["clean"]))
+
+    print(f"\n== Sonuç ({len(cfg['seeds'])} seed ortalaması) | toplam süre {(time.time() - t0) / 60:.1f} dk")
+    print(f"Temiz slope {np.mean(res['clean']):.3f}, bozuk slope {np.mean(res['corrupt']):.3f}")
     print(f"Temiz–bozuk farkı (r'nin paydası): {gap_m:.3f}" + ("  <- küçük: r gürültülü" if gap_m < 0.2 else ""))
-    print("Not: 16 head birlikte yamalamak modeli alışık olmadığı bir duruma sokabilir; kontrolüyle birlikte okunmalı.")
-    print(f"Attention uzaklığı – geri kazanım Spearman: {rho_s:+.2f} (p = {p_s:.3f})")
-    print("  (+ : uzağa bakan head'ler ortalamaya dönüş bilgisini daha çok taşıyor -> hipotezle uyumlu)")
+    print(noise_txt)
+    if per_head:
+        print("Geri kazanım r (head başına, ortalama ± std):")
+        print("          " + "".join(f"head {h:<13}" for h in range(H)))
+        for li in range(L):
+            print(f"  katman {li} " + "".join(f"{hm[li, h]:+.2f} ±{hs[li, h]:.2f}     " for h in range(H)))
+        li, h = np.unravel_index(np.nanargmax(hm), (L, H))
+        print(f"En büyük geri kazanım: katman {li}, head {h}: r = {hm[li, h]:+.2f} (attention uzaklığı {dist[li, h]:.1f})")
+        print(f"k0h2: r = {hm[0, 2]:+.2f} ±{hs[0, 2]:.2f} (attention uzaklığı {dist[0, 2]:.1f})")
+        hits = [f"k{a}h{b} ({hm[a, b]:+.2f})" for a, b in zip(*np.where((hm > noise) & (hm > 2 * hs)))]
+        print("Güvenilir geri kazanım (r > gürültü eşiği ve > 2 std): " + (", ".join(hits) if hits else "yok"))
+        print(f"Attention uzaklığı – geri kazanım Spearman: {rho_s:+.2f} (p = {p_s:.3f})")
+        print("  (+ : uzağa bakan head'ler ortalamaya dönüş bilgisini daha çok taşıyor -> hipotezle uyumlu)")
+    print("Katman katman:  " + "  ".join(f"k{li} {m:+.2f}" for li, m in enumerate(lay)))
+    print("Katman kontrol: " + "  ".join(f"k{li} {m:+.2f}" for li, m in enumerate(lay_c)))
+    print(f"{L * H} head birlikte: {np.mean(res['all']):+.2f} | kontrol: {np.mean(res['all_control']):+.2f}")
+    print(f"Not: {L * H} head birlikte yamalamak modeli alışık olmadığı bir duruma sokabilir; kontrolüyle birlikte okunmalı.")
+    if len(cfg["seeds"]) == 1:
+        print("Not: tek seed -> std hesaplanamıyor.")
 
-    fig, ax = plt.subplots(1, 4, figsize=(21, 4.6), gridspec_kw={"width_ratios": [1.1, 1, 1.1, 1]})
-    lim = max(np.abs(hm).max(), 1e-6)
-    im = ax[0].imshow(hm, cmap="RdBu_r", vmin=-lim, vmax=lim)
-    for a in range(L):
-        for b in range(H):
-            ax[0].text(b, a, f"{hm[a, b]:+.2f}\n±{hs[a, b]:.2f}", ha="center", va="center", fontsize=8,
-                       color="white" if abs(hm[a, b]) > 0.6 * lim else "black")
-    ax[0].set_xticks(range(H)); ax[0].set_yticks(range(L))
-    ax[0].set_xlabel("head"); ax[0].set_ylabel("encoder katmanı")
-    ax[0].set_title("Geri kazanım r (tek head yamalanınca)\n1 = ortalamaya dönüş tamamen geri geliyor", fontsize=9)
-    fig.colorbar(im, ax=ax[0], shrink=0.8)
+    panels = ["heat", "layer", "scatter", "sweep"] if per_head else ["layer", "sweep"]
+    widths = {"heat": 1.1, "layer": 1.0 if per_head else 1.6, "scatter": 1.1, "sweep": 1.0}
+    fig, axs = plt.subplots(1, len(panels), figsize=(5.2 * len(panels) + (0 if per_head else 2), 4.6),
+                            gridspec_kw={"width_ratios": [widths[p] for p in panels]})
+    ax = dict(zip(panels, axs))
+    if per_head:
+        lim = max(np.abs(hm).max(), 1e-6)
+        a0 = ax["heat"]
+        im = a0.imshow(hm, cmap="RdBu_r", vmin=-lim, vmax=lim)
+        if H <= 8:
+            for a in range(L):
+                for b in range(H):
+                    a0.text(b, a, f"{hm[a, b]:+.2f}\n±{hs[a, b]:.2f}", ha="center", va="center", fontsize=7,
+                            color="white" if abs(hm[a, b]) > 0.6 * lim else "black")
+        a0.set_xticks(range(H)); a0.set_yticks(range(L))
+        a0.set_xlabel("head"); a0.set_ylabel("encoder katmanı")
+        a0.set_title("Geri kazanım r (tek head yamalanınca)\n1 = ortalamaya dönüş tamamen geri geliyor", fontsize=9)
+        fig.colorbar(im, ax=a0, shrink=0.8)
 
-    labels = [f"katman {li}" for li in range(L)] + ["16 head", "16 head\nkontrol"]
-    vals = list(np.mean(res["layer"], 0)) + [np.mean(res["all"]), np.mean(res["all_control"])]
-    errs = list(np.std(res["layer"], 0)) + [np.std(res["all"]), np.std(res["all_control"])]
-    ax[1].bar(range(len(vals)), vals, yerr=errs, color=["#1b2a4a"] * L + ["#e08a2c", "#9aa0a8"], capsize=3)
-    ax[1].axhline(0, color="black", lw=0.8)
-    ax[1].set_xticks(range(len(vals))); ax[1].set_xticklabels(labels, fontsize=8)
-    ax[1].set_ylabel("geri kazanım r")
-    ax[1].set_title("Birlikte yamalama", fontsize=9)
-    ax[1].spines[["top", "right"]].set_visible(False)
+    a1 = ax["layer"]
+    x = np.arange(L)
+    a1.bar(x - 0.2, lay, 0.4, yerr=lay_s, color="#1b2a4a", capsize=2, label="temizden yama")
+    a1.bar(x + 0.2, lay_c, 0.4, yerr=lay_cs, color="#9aa0a8", capsize=2, label="kontrol (başka random walk)")
+    a1.bar([L + 0.8], [np.mean(res["all"])], 0.4, yerr=[np.std(res["all"])], color="#e08a2c", capsize=2)
+    a1.bar([L + 1.2], [np.mean(res["all_control"])], 0.4, yerr=[np.std(res["all_control"])], color="#9aa0a8", capsize=2)
+    a1.axhline(0, color="black", lw=0.8)
+    a1.set_xticks(list(x) + [L + 1]); a1.set_xticklabels([f"k{li}" for li in x] + [f"tümü\n({L * H})"], fontsize=8)
+    a1.set_ylabel("geri kazanım r")
+    a1.set_title(f"Katman katman yamalama ({H} head birlikte)", fontsize=9)
+    a1.legend(frameon=False, fontsize=8)
+    a1.spines[["top", "right"]].set_visible(False)
 
-    ax[2].scatter(dist.ravel(), hm.ravel(), color="#1b2a4a", label="temizden yama")
-    if cfg["per_head_control"]:
-        ax[2].scatter(dist.ravel(), cm.ravel(), color="#9aa0a8", marker="x", label="kontrol")
-    for a in range(L):
-        for b in range(H):
-            ax[2].annotate(f"k{a}h{b}", (dist[a, b], hm[a, b]), fontsize=7, xytext=(3, 3), textcoords="offset points")
-    ax[2].axhline(0, color="black", lw=0.8)
-    ax[2].set_xlabel("attention uzaklığı (adım; küçük = yerel)")
-    ax[2].set_ylabel("geri kazanım r")
-    ax[2].set_title(f"Yerellik vs geri kazanım · Spearman {rho_s:+.2f} (p = {p_s:.3f})", fontsize=9)
-    ax[2].legend(frameon=False, fontsize=8)
-    ax[2].spines[["top", "right"]].set_visible(False)
+    if per_head:
+        a2 = ax["scatter"]
+        a2.scatter(dist.ravel(), hm.ravel(), color="#1b2a4a", label="temizden yama")
+        if cfg["per_head_control"]:
+            a2.scatter(dist.ravel(), cm.ravel(), color="#9aa0a8", marker="x", label="kontrol")
+        if L * H <= 48:
+            for a in range(L):
+                for b in range(H):
+                    a2.annotate(f"k{a}h{b}", (dist[a, b], hm[a, b]), fontsize=6, xytext=(3, 3), textcoords="offset points")
+        a2.axhline(0, color="black", lw=0.8)
+        a2.set_xlabel("attention uzaklığı (adım; küçük = yerel)")
+        a2.set_ylabel("geri kazanım r")
+        a2.set_title(f"Yerellik vs geri kazanım · Spearman {rho_s:+.2f} (p = {p_s:.3f})", fontsize=9)
+        a2.legend(frameon=False, fontsize=8)
+        a2.spines[["top", "right"]].set_visible(False)
+
+    a3 = ax["sweep"]
     ks = cfg["tail_sweep"]
-    ax[3].errorbar(ks, np.mean(sweep["clean"], 0), yerr=np.std(sweep["clean"], 0), marker="o", color="#1b2a4a",
-                   label="geçmiş: AR(1), ortalamaya döner", capsize=3)
-    ax[3].errorbar(ks, np.mean(sweep["corrupt"], 0), yerr=np.std(sweep["corrupt"], 0), marker="s", color="#e08a2c",
-                   label="geçmiş: random walk", capsize=3)
-    ax[3].set_xlabel("ortak son değer sayısı K")
-    ax[3].set_ylabel(f"slope (h = {cfg['horizon']}; 0 = ortalamaya döner, 1 = kalıcı)")
-    ax[3].set_title("Hafıza taraması: model geçmişin ne kadarını kullanıyor?", fontsize=9)
-    ax[3].legend(frameon=False, fontsize=8)
-    ax[3].spines[["top", "right"]].set_visible(False)
+    a3.errorbar(ks, np.mean(sweep["clean"], 0), yerr=np.std(sweep["clean"], 0), marker="o", color="#1b2a4a",
+                label="geçmiş: AR(1), ortalamaya döner", capsize=3)
+    a3.errorbar(ks, np.mean(sweep["corrupt"], 0), yerr=np.std(sweep["corrupt"], 0), marker="s", color="#e08a2c",
+                label="geçmiş: random walk", capsize=3)
+    a3.set_xlabel("ortak son değer sayısı K")
+    a3.set_ylabel(f"slope (h = {cfg['horizon']}; 0 = ortalamaya döner, 1 = kalıcı)")
+    a3.set_title("Hafıza taraması: model geçmişin ne kadarını kullanıyor?", fontsize=9)
+    a3.legend(frameon=False, fontsize=8)
+    a3.spines[["top", "right"]].set_visible(False)
     fig.suptitle(f"{cfg['exp_name']} | {cfg['model']} | son {cfg['tail']} değer ortak; geçmiş: AR(1) ρ = {cfg['rho_clean']} "
                  f"vs random walk | h = {cfg['horizon']}", fontsize=10)
     fig.tight_layout()
     os.makedirs("results/figures", exist_ok=True)
     fig.savefig(f"results/figures/{cfg['exp_name']}.png", dpi=150)
+    out = {"config": cfg, "results": res, "memory_sweep": sweep, "attention_distance": dist.tolist(),
+           "spearman": [float(rho_s), float(p_s)], "noise": float(noise), "minutes": (time.time() - t0) / 60}
     with open(f"results/{cfg['exp_name']}.json", "w") as f:
-        json.dump({"config": cfg, "results": res, "memory_sweep": sweep, "attention_distance": dist.tolist(),
-                   "spearman": [float(rho_s), float(p_s)], "noise": float(noise)}, f, indent=2)
-    print(f"\nKaydedildi: results/figures/{cfg['exp_name']}.png")
+        json.dump(out, f, indent=2, default=lambda v: None)
+    print(f"\nKaydedildi: results/figures/{cfg['exp_name']}.png ve results/{cfg['exp_name']}.json")
 
 
 if __name__ == "__main__":

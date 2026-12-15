@@ -49,7 +49,8 @@ Adım 2–4 Representation Engineering'in (Zou vd., 2023) correlation / manipula
 | `head_ablation.py` | 12 | 16 encoder head'i için mean / zero ablation, 3 seed |
 | `attn_pattern.py` | 13 | Head'lerin attention deseni (yerellik, son değerlere odak, entropi) |
 | `real_data.py` | 14 | Gerçek piyasa verisinde (yfinance) k0h2 ablation: hata ve kapsama |
-| `activation_patching.py` | 15 | Hafıza taraması + head başına activation patching (`RUN = "tiny"` / `"small"` / `"base"`) |
+| `activation_patching.py` | 15 | Hafıza taraması + head başına activation patching (varsayılan tiny; `python activation_patching.py small` / `base` / `large`) |
+| `colab_run.ipynb` | 15 | small / base / large çalıştırmaları için Google Colab (GPU) defteri |
 
 Grafikler `results/figures/`, sayılar `results/` klasörüne kaydedilir. Bazı script'ler birbirinin fonksiyonlarını kullanır (`causal.py`, `steer_volatility.py`, `head_ablation.py`, `attn_pattern.py`); hepsi aynı klasörde çalıştırılmalı.
 
