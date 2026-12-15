@@ -1,42 +1,44 @@
 """
-Deney 15: Activation patching – ortalamaya dönüş bilgisi hangi head'lerden akıyor?
+Deney 15: Activation patching ve hafıza taraması – ortalamaya dönüş bilgisi nereden geliyor?
 
 Deneme 12–13'ün hipotezi: yerel head'ler (k0h2 gibi, ~8 adım öteye bakan) "seri şu an nerede"
 bilgisini öne çıkarıp tahmini kalıcılığa (random walk'a) çekiyor; uzun dönem ortalamayı ise
-uzağa bakan head'ler görüyor. Ablation "bu head gerekli mi?" diye soruyordu. Patching ise
+uzağa bakan head'ler görüyor. Ablation "bu head gerekli mi?" diye soruyordu; patching
 "bilgi hangi head'den akıyor?" diye soruyor.
 
-Yöntem (minimal üçlü; son K değer ortak):
-  - Üç seri kurulur; SON K = 20 DEĞERİ BİREBİR AYNI, sadece geçmişleri farklı:
-      temiz (clean)  : geçmişi AR(1), ρ = 0.5   -> model ortalamaya döner (slope küçük)
-      bozuk (corrupt): geçmişi random walk      -> model kalıcı tahmin yapar (slope ≈ 1)
-      kontrol        : geçmişi BAŞKA bir random walk
-    Geçmiş, Chronos'un ölçekleme sabiti (ortalama mutlak değer) üçünde aynı olacak şekilde
-    ölçeklenir; böylece son K değer üç seride de aynı token'lara düşer.
-    -> "Seri şu an nerede" bilgisi üçünde aynı; tek fark ortalamaya dönüş bilgisi.
-  - Bozuk serinin tahmininde tek bir head'in çıktısını temiz serideki çıktısıyla değiştiririz
+Veri (minimal üçlü): standardize uzayda üç seri, SON K DEĞERİ BİREBİR AYNI, sadece geçmişleri farklı:
+    temiz (clean)  : geçmişi AR(1), ρ = 0.5   -> model ortalamaya döner
+    bozuk (corrupt): geçmişi random walk      -> model kalıcı tahmin yapar
+    kontrol        : geçmişi BAŞKA bir random walk
+  Geçmiş, Chronos'un ölçekleme sabiti (ortalama mutlak değer) üç seride aynı olacak şekilde ölçeklenir;
+  böylece son K değer üç seride de aynı token'lara düşer (script bunu kontrol edip yazdırır).
+
+1) Hafıza taraması: K = 0, 5, 10, 20, 40, 80 iken temiz ve bozuk serinin slope'u.
+   K büyüdükçe iki slope'un ne kadar hızlı birleştiği, modelin geçmişin ne kadarını kullandığını gösterir.
+
+2) Activation patching (K = CONFIG["tail"], varsayılan 5):
+  - Bozuk serinin tahmininde tek bir head'in çıktısını temiz serideki çıktısıyla değiştir
     (SelfAttention.o'ya giren vektörün o head'e ait dilimi).
   - Geri kazanım r = (slope_bozuk − slope_yamalı) / (slope_bozuk − slope_temiz)
-      r ≈ 0: bu head'in temiz çıktısı tahmini değiştirmiyor
-      r ≈ 1: bu head tek başına ortalamaya dönüşü geri getiriyor
-  - Kontrol: aynı head'i kontrol serisinden yamalamak. Doğru tasarımda r_kontrol ≈ 0 olmalı;
-    değilse etki "ortalamaya dönüş bilgisi" değil, yamalamanın kendisidir.
-  - Ayrıca her katmanın head'leri birlikte ve tüm head'ler birlikte yamalanır.
-  (v1 notu: ilk sürümde son değerler ortak değildi; 16 head kontrolü r = 0.94 çıktı ->
-   etki seviye bilgisinden geliyordu. Bu sürüm onu düzeltir.)
+      r ≈ 0: bu head'in temiz çıktısı tahmini değiştirmiyor; r ≈ 1: tek başına geri getiriyor.
+  - Kontrol: aynı head'i kontrol serisinden yamalamak. Doğru tasarımda r_kontrol ≈ 0 olmalı.
+  - Ayrıca katman katman ve tüm head'ler birlikte yamalanır (kontrolüyle birlikte okunmalı).
+  - Son olarak her head'in attention uzaklığı (Deneme 13) ile r arasındaki Spearman korelasyonu.
 
 Ölçü: bağlam ortalamasına dönüş eğimi (standardize uzayda), h = 10:
-      slope = Σ medyan_h · z_T / Σ z_T²   (z_T: son değerin bağlam ortalamasından sapması)
-Son olarak her head'in attention uzaklığı (Deneme 13) ile r arasındaki Spearman korelasyonu.
+      slope = Σ medyan_h · z_T / Σ z_T²   (0 = ortalamaya döner, 1 = kalıcı)
 
-Beklenti (hipotez doğruysa): k0h2 gibi yerel head'lerde r ≈ 0, uzağa bakan head'lerde r daha büyük.
-Fonksiyonlar causal.py ve attn_pattern.py'den alınır (aynı klasörde olmalılar).
-Başta bir "hafıza taraması" yapılır: ortak son kısım K = 0…80 iken temiz ve bozuk serinin slope'u.
-(v2 notu: K = 20 ile temiz 0.83, bozuk 0.91 çıktı; model ortalamaya dönüşe büyük ölçüde son ~20 değere
-bakarak karar veriyor. Fark küçük olunca r gürültülü olduğu için patching artık K = 5 ile.)
-Çalıştırma: sağ tık -> Run. Süre (tiny, 3 seed): yaklaşık 25–35 dakika.
-Büyük model için CONFIG: "model": "amazon/chronos-t5-base", "exp_name": "exp15c_activation_patching_base",
-"seeds": [0], "per_head_control": False  -> bir gece (~8–12 saat, kaba tahmin).
+Sürüm geçmişi (sonuç dosyaları results/ altında):
+  v1 (exp15_activation_patching): son değerler ortak değildi. 16 head'in kontrolü r = 0.98 çıktı
+     -> etki ortalamaya dönüşten değil, seviye bilgisinin bozulmasından geliyordu. Tasarım hatası.
+  v2 (exp15b_activation_patching): son K = 20 değer ortak. Temiz 0.83, bozuk 0.91: fark küçük,
+     r gürültülü. Ama bu, modelin son ~20 değere bakarak karar verdiğini gösterdi.
+  v3 (exp15c_activation_patching, bu sürüm): hafıza taraması + K = 5 ile patching.
+  v2'yi tekrar üretmek için: CONFIG["tail"] = 20.
+
+Fonksiyonlar attn_pattern.py'den alınır (aynı klasörde olmalı).
+Çalıştırma: aşağıda RUN = "tiny" | "small" | "base" seç, sağ tık -> Run.
+Süre: tiny ~30 dk, small ~3–5 saat, base ~8–12 saat (kaba tahmin).
 """
 
 import json
@@ -50,8 +52,6 @@ from scipy.stats import spearmanr
 import attn_pattern
 
 CONFIG = {
-    "exp_name": "exp15c_activation_patching_small",
-    "model": "amazon/chronos-t5-tiny",
     "device": "cpu",
     "mu": 100.0,
     "sigma": 1.0,
@@ -68,6 +68,23 @@ CONFIG = {
     "last_k": 5,          # attention ölçüleri için (attn_pattern.py ile aynı)
     "same_bin": 2,
 }
+
+# Hangi modelde çalışacağını buradan seç: "tiny", "small" ya da "base".
+# Her modelin ayarları aşağıda; sonuçlar kendi adıyla kaydedilir, birbirinin üzerine yazmaz.
+RUN = "tiny"
+
+PRESETS = {
+    # 8M parametre, 4 katman × 4 head. ~30 dk.
+    "tiny":  {"model": "amazon/chronos-t5-tiny",  "exp_name": "exp15c_activation_patching",
+              "seeds": [0, 1, 2], "per_head_control": True},
+    # 46M parametre, 6 katman × 8 head. ~3–5 saat (bir gece).
+    "small": {"model": "amazon/chronos-t5-small", "exp_name": "exp15c_activation_patching_small",
+              "seeds": [0, 1, 2], "per_head_control": True},
+    # 200M parametre, 12 katman × 12 head. Head başına kontrol kapalı, 1 seed. ~8–12 saat.
+    "base":  {"model": "amazon/chronos-t5-base",  "exp_name": "exp15c_activation_patching_base",
+              "seeds": [0], "per_head_control": False},
+}
+CONFIG.update(PRESETS[RUN])
 
 
 def _ar1(n, length, rho, rng):

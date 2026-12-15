@@ -85,7 +85,7 @@ Not: Her değer için sadece 30 seri var; 0.1 civarındaki farklar gürültü ol
 - **Yorum:** Eğitilmiş Chronos'un encoder'ı ρ = 0.9 ile random walk'u **klasik istatistiksel tahmin kadar iyi** (veri tavanında) ayırt ediyor, bunu **ilk katmanda** yapıyor. Kontrollerin hepsi şans seviyesinde: bilgi probe'un ezberinden ya da mimariden değil, **eğitimden** geliyor. Buna karşın davranışta (Deneme 3) model ρ = 0.9'u neredeyse random walk gibi tahmin ediyor.
   **→ Chronos yavaş mean reversion'ı içeride biliyor ama tahminde kullanmıyor (okunabilir ≠ kullanılır).**
 - **Sınırlama:** Probe yalnızca encoder'a bakıyor. Tahmini decoder üretiyor; bilgi decoder'a aktarılırken kayboluyor ya da decoder onu görmezden geliyor olabilir.
-- **Sonraki adım (Sunum II):** Causal test. (a) Encoder çıktısında ρ yönüne steering (Wiliński vd.) ve amnesic silme (INLP, Elazar vd.); kontrol: rastgele yön. (b) Decoder'da ρ okunabiliyor mu? Bilginin nerede kaybolduğunu bulmak.
+- **Sonraki adım:** Causal test (Deneme 7, 10 ve 11'de yapıldı). (a) Encoder çıktısında ρ yönüne steering (Wiliński vd.) ve amnesic silme (INLP, Elazar vd.); kontrol: rastgele yön. (b) Decoder'da ρ okunabiliyor mu? Bilginin nerede kaybolduğunu bulmak.
 
 ## Deneme 7 – exp7_causal – causal test: encoder'daki ρ bilgisi tahmini etkiliyor mu?
 - **Soru:** Encoder'da okunabilen ρ bilgisi decoder'ın tahminini nedensel olarak etkiliyor mu?
@@ -261,9 +261,39 @@ Not: Her değer için sadece 30 seri var; 0.1 civarındaki farklar gürültü ol
 - **Sınırlama:** Tek seed, seri başına 60 pencere. Hatadaki küçük farklar (≈ 0.03) gürültü olabilir; kapsamadaki düşüş kontrol head'inde görülmediği için daha sağlam. Sadece Tiny model.
 - **Sonraki adım:** Birden çok seed; daha büyük Chronos modellerinde aynı head yapısı var mı; activation patching ile yerel → global bilgi akışı.
 
+## Deneme 15 – exp15 / exp15b / exp15c_activation_patching – ortalamaya dönüş bilgisi nereden geliyor?
+- **Hipotez:** Deneme 13'e göre yerel head'ler (k0h2) tahmini kalıcılığa çekiyor, uzun dönem ortalamayı uzağa bakan head'ler görüyor. Doğruysa, ortalamaya dönen bir serinin head çıktıları random walk'un tahminine yamalandığında, uzağa bakan head'ler ortalamaya dönüşü geri getirmeli (r büyük), yerel head'ler getirmemeli (r ≈ 0).
+- **Yöntem:** `activation_patching.py`. Temiz seri (geçmişi AR(1), ρ = 0.5) ve bozuk seri (random walk); bozuğun tahmininde tek bir head'in çıktısı temizdeki çıktıyla değiştirilir. Geri kazanım r = (slope_bozuk − slope_yamalı) / (slope_bozuk − slope_temiz). Kontrol: aynı head'i başka bir random walk'tan yamalamak (doğru tasarımda r ≈ 0). Ölçü: h = 10'da bağlam ortalamasına dönüş eğimi (0 = döner, 1 = kalıcı). Tiny, 3 seed, seri başına 100 seri.
+- **v1 (exp15) – tasarım hatası, kontrol yakaladı:** Temiz ve bozuk seri aynı şoklarla üretildi ama son değerleri farklıydı. Temiz slope 0.06, bozuk 0.91. Tek head'lerde |r| ≤ 0.09; 16 head birlikte r = 0.90, **ama kontrol de 0.98.** Yani etki ortalamaya dönüş bilgisinden değil, "seri şu an nerede" bilgisinin bozulmasından geliyordu. (Bu sürümde attention uzaklığı yanlış ölçekte yazdırılıyordu; Spearman etkilenmedi.)
+- **v2 (exp15b) – son 20 değer ortak:** Üç serinin son 20 değeri birebir aynı (token'lar %100 aynı), sadece geçmişleri farklı. **Temiz slope 0.83, bozuk 0.91:** geçmişin 180 değerini tamamen değiştirmek tahmini neredeyse hiç değiştirmiyor. Fark küçük olduğu için r'ler gürültülü (gürültü eşiği 0.80, güvenilir head yok).
+- **v3 (exp15c) – hafıza taraması + 5 değer ortak:**
+
+  | Ortak son değer K | 0 | 5 | 10 | 20 | 40 | 80 |
+  |---|---|---|---|---|---|---|
+  | Geçmiş AR(1) ise slope | 0.04 | 0.17 | 0.55 | 0.83 | 0.87 | 0.88 |
+  | Geçmiş random walk ise slope | 0.92 | 0.92 | 0.90 | 0.90 | 0.92 | 0.92 |
+  | Geçmişin etkisi (fark) | 0.88 | 0.74 | 0.35 | 0.07 | 0.05 | 0.04 |
+
+  Patching (K = 5): temiz 0.17, bozuk 0.91, fark 0.75. Kontrol temiz (ortalama |r| 0.03, gürültü eşiği 0.11).
+
+  | | head 0 | head 1 | head 2 | head 3 |
+  |---|---|---|---|---|
+  | katman 0 | −0.02 | **+0.12** | +0.08 | −0.00 |
+  | katman 1 | −0.00 | +0.09 | −0.08 | −0.06 |
+  | katman 2 | +0.01 | +0.02 | +0.05 | −0.05 |
+  | katman 3 | +0.02 | +0.03 | −0.01 | +0.04 |
+
+  (3 seed ortalaması; std ≤ 0.02.) Katman katman: k0 0.10, k1 0.16, k2 0.03, k3 0.09. 16 head birlikte 0.95, kontrol 0.98 (yorumlanmıyor). Attention uzaklığı–r Spearman +0.04 (p = 0.88).
+- **Yorum:**
+  - **Hafıza:** Model ortalamaya dönüp dönmeyeceğine büyük ölçüde **son ~10–20 değere** bakarak karar veriyor; son 10 değer ortakken geçmişin etkisi yarıya, son 20 değer ortakken neredeyse sıfıra iniyor. Yavaş ortalamaya dönüşü (ρ = 0.9) random walk'tan ayırmak uzun bir geçmiş gerektirdiği için, bu kısa etkin hafıza Deneme 1–3'teki ana hatayı (ρ = 0.9'da dönüşü küçümseme) açıklıyor ve Deneme 13'teki yerel head'lerle tutarlı.
+  - **Patching:** Ortalamaya dönüş bilgisi tek bir head'de değil; hiçbir head %12'den fazlasını taşımıyor, katmanlara da dağılmış (Deneme 12 ve Michel vd. ile tutarlı). Hipotezin "uzağa bakan head'ler ortalamayı taşıyor" kısmı **desteklenmedi** (Spearman ≈ 0).
+  - Kontrolün önemi: v1'deki r = 0.90, kontrol olmasaydı "16 head bilgiyi taşıyor" diye yanlış yorumlanacaktı.
+- **Sınırlama:** Ortak son kısım random walk'tan alındığı için son değerler bir "rejim değişikliği" gibi okunabilir; doğru ifade "model son ~20 değere çok, uzak geçmişe az ağırlık veriyor". Tüm head'leri birlikte yamalamak modeli alışık olmadığı bir duruma soktuğu için yorumlanmadı. Sadece tiny.
+- **Sonraki adım:** Aynı deney chronos-t5-small ve base'de: model büyüdükçe etkin hafıza uzuyor mu, bilgi hâlâ dağınık mı?
+
 ---
 
-## Genel özet (Sunum I için)
+## Genel özet
 - Chronos Tiny **hızlı mean reversion'ı, orta oynaklığı ve zayıf trendi** doğru tahmin ediyor.
 - Üç sistematik hata: (1) **yavaş mean reversion'ı random walk sanıyor**, (2) **yüksek oynaklıkta riski küçümsüyor**, (3) **güçlü trendi uzun vadede küçümsüyor.**
 - Deneme 1–3 zinciri gösterdi ki (1) tokenizasyon kaynaklı değil.
@@ -272,7 +302,8 @@ Not: Her değer için sadece 30 seri var; 0.1 civarındaki farklar gürültü ol
 - **Deneme 8–9 (probe, diğer iki kavram):** σ encoder'da neredeyse kusursuz okunuyor (doğruluk 0.995, rastgele model 0.75). Drift verinin izin verdiği kadar okunuyor (0.73, tavan 0.76, rastgele model 0.59). **Üç kavramın üçü de encoder'da temsil ediliyor.**
 - **Deneme 11 (causal, σ):** σ yönü aralığı genişletiyor (λ ≈ 0.5'te teoride), rastgele yön etkisiz → **yeterli**. σ silinince yüksek oynaklıkta aralık çöküyor → **gerekli**. Model σ'yu kullanıyor ama yetersiz ölçekliyor.
 - **Ana sonuç:** Okunabilirlik kullanımı göstermiyor; iki kavram iki farklı tablo veriyor. ρ: okunuyor, yeterli, gerekli değil. σ: okunuyor, yeterli, gerekli. Probe tek başına bu farkı göremezdi; ancak causal test gösterdi.
-- **Deneme 12 (head ablation, mekanik):** 16 encoder head'inden **katman 0, head 2** iki davranışı birden etkiliyor: kapatılınca ortalamaya dönüş teoriye geliyor (0.59 → 0.35) ve oynaklığa tepki artıyor (3.36 → 4.39). Bu, iki hatanın ortak bir bileşeni olabilir. Etkinin geri kalanı birçok head'e dağılmış.
+- **Deneme 12 (head ablation, mekanik):** 16 encoder head'inden **katman 0, head 2** iki davranışı birden etkiliyor: sıfırlanınca ortalamaya dönüş teoriye geliyor (0.59 → 0.35; mean ablation ile 0.44) ve oynaklığa tepki artıyor (3.36 → 4.39). Bu, iki hatanın ortak bir bileşeni olabilir. Etkinin geri kalanı birçok head'e dağılmış.
 - **Deneme 13 (attention pattern):** k0h2 son değere değil, yakın komşularına bakıyor (ort. uzaklık 8, düzgün dağılımda 67): yerel bir smoothing head'i. 16 head'de, ne kadar yerel bakıyorsa kapatılınca ortalamaya dönüş o kadar hızlanıyor (Spearman 0.68–0.74, p < 0.005). Hipotez: yerel head'ler tahmini kalıcılığa (random walk), global head'ler ortalamaya çekiyor.
 - **Deneme 14 (gerçek veri):** SPY, AAPL, BIST 100, EUR/USD, VIX'te k0h2 kapatılınca %10–90 aralığının kapsaması %70–74'ten %41–61'e düşüyor (model aşırı emin); kontrol head kapsamaya etkisiz. Sentetikte hataya katkı yapan head, gerçek veride **risk kalibrasyonu için gerekli.** VIX'te kapatmak tahmini iyileştirmiyor.
-- Sıradaki soru: Global head'ler ters etki yapıyor mu; decoder cross-attention; trend için causal test; daha büyük Chronos modelleri.
+- **Deneme 15 (activation patching + hafıza taraması):** Son K değer ortak, geçmiş farklı serilerle: model ortalamaya dönüşe büyük ölçüde **son ~10–20 değere** bakarak karar veriyor (K = 20'de geçmişin etkisi 0.88 → 0.07). Bu kısa etkin hafıza, ρ = 0.9'daki hatayı açıklıyor. Patching'de bilgi dağınık: hiçbir head %12'den fazlasını taşımıyor; uzağa bakan head'lerin ortalamayı taşıdığı hipotezi desteklenmedi. İlk tasarımdaki hatayı kontrol yakaladı.
+- Sıradaki soru: Etkin hafıza model büyüdükçe uzuyor mu (small, base); decoder cross-attention; trend için causal test.
