@@ -37,7 +37,7 @@ CONFIG = {
     "device": "cpu",
     "mu": 100.0,
     "sigma": 1.0,              # trend serilerinin gürültüsü
-    "context_length": 200,probe_concepts.py varsayılanı düzeltildi; Sunum I PDF'i son hâline güncellendi (22 slayt)
+    "context_length": 200,
     "n_regression": 600,
     "n_per_class": 300,
     "batch_size": 100,
