@@ -291,6 +291,42 @@ Not: Her değer için sadece 30 seri var; 0.1 civarındaki farklar gürültü ol
 - **Sınırlama:** Ortak son kısım random walk'tan alındığı için son değerler bir "rejim değişikliği" gibi okunabilir; doğru ifade "model son ~20 değere çok, uzak geçmişe az ağırlık veriyor". Tüm head'leri birlikte yamalamak modeli alışık olmadığı bir duruma soktuğu için yorumlanmadı. Sadece tiny.
 - **Sonraki adım:** Aynı deney chronos-t5-small ve base'de: model büyüdükçe etkin hafıza uzuyor mu, bilgi hâlâ dağınık mı?
 
+## Deneme 15 (devam) – exp15c_activation_patching_small / _base / _large / _large_k0 – model büyüdükçe ne değişiyor?
+- **Soru:** (1) Etkin hafıza model büyüdükçe uzuyor mu? (2) Ortalamaya dönüş bilgisi büyük modellerde de dağınık mı?
+- **Yöntem:** Aynı script ve ayarlar (v3: K = 5, 3 seed, 100 seri, 50 örnek yol), model komut satırından seçildi (`python activation_patching.py small`). 8 GB RAM'li Mac'te small bile belleği doldurduğu için (20 seri × 50 yol aynı anda) small/base/large Google Colab GPU'sunda çalıştırıldı (`colab_run.ipynb`); büyük modellerde aynı anda işlenen seri sayısı küçültüldü (small 4, base 2, large 2), sonuçlar bundan etkilenmez. Yeni: her katman için kontrol (başka random walk'tan yama).
+  - small (46M, 6 katman × 8 head): head başına patching + kontrol. T4, 49 dk.
+  - base (200M, 12 × 12): head başına patching, head kontrolü yok (144 head; süre). L4, 134 dk. (İlk T4 çalıştırması oturum kesildiği için yarıda kaldı; hafıza taraması aynı sayıları verdi.)
+  - large (710M, 24 × 16): head başına patching yok (384 head), sadece hafıza taraması + katman katman. A100, 83 dk.
+  - large_k0 (takip): large'da etki katman 0'da toplandığı için sadece o katmanın 16 head'i tek tek, kontrolüyle. A100, 49 dk.
+  - Karşılaştırma grafiği: `compare_models.py` → `results/figures/exp15c_model_comparison.png`.
+- **Sonuç 1 – hafıza model boyutuyla değişmiyor:**
+
+  | Geçmişin etkisi, K = | 0 | 5 | 10 | 20 | 40 | 80 |
+  |---|---|---|---|---|---|---|
+  | tiny (8M) | 0.88 | 0.74 | 0.35 | 0.07 | 0.05 | 0.04 |
+  | small (46M) | 0.86 | 0.70 | 0.33 | 0.08 | 0.05 | 0.05 |
+  | base (200M) | 0.86 | 0.72 | 0.39 | 0.05 | 0.00 | 0.01 |
+  | large (710M) | 0.85 | 0.71 | 0.42 | 0.05 | −0.00 | 0.01 |
+
+  (Seed'ler arası std ≤ 0.02.) Model ~90 kat büyüdü; dördü de son ~10–20 değere bakıyor. base'in T4 ve L4 çalıştırmaları birebir aynı sayıları verdi (tekrarlanabilirlik).
+- **Sonuç 2 – patching (K = 5; geri kazanım r, 3 seed ortalaması):**
+
+  | | temiz / bozuk slope | en büyük tek head | en büyük tek katman (kontrolü) | tüm head'ler (kontrolü) |
+  |---|---|---|---|---|
+  | tiny | 0.17 / 0.91 | 0.12 (k0h1) | 0.16 (k1; kontrol yok) | 0.95 (0.98, yorumlanamaz) |
+  | small | 0.15 / 0.88 | 0.05 (k0h6; kendi kontrolü 0.07) | 0.07 (0.05) | **0.73 (0.01)** |
+  | base | 0.09 / 0.86 | 0.03 (k11h11; güvenilir head yok) | 0.02 (−0.01) | **0.88 (0.06)** |
+  | large | 0.07 / 0.88 | — (k0'da 16 head'in hepsi \|r\| ≤ 0.01, kontrolleri ≈ 0) | **0.96 (k0; 0.02)** | **0.99 (0.03)** |
+
+  Attention uzaklığı–r Spearman: small −0.16 (p = 0.29), base −0.13 (p = 0.12), large k0 +0.19 (p = 0.47).
+- **Yorum:**
+  - **Hafıza:** Kısa etkin hafıza ölçekle düzelmiyor; Deneme 1–3'teki "yavaş ortalamaya dönüşü random walk sanma" hatası büyük modellerde de beklenir. (Bu, Chronos ailesi için; eğitim verisi ve hedefi aynı.)
+  - **Bilgi nerede:** Küçük modellerde (small, base) hiçbir head ya da katman tek başına anlamlı değil, ama tüm attention birlikte bilginin %73–88'ini taşıyor: dağınık. small'da "güvenilir" görünen k0h6'nın kendi kontrolü (başka random walk'tan yama) en az onun kadar büyük; yani o head'i bozmak genel bir etki, ortalamaya dönüş bilgisi değil. (Bu yüzden script'e "kendi kontrolünü de geçmeli" şartı eklendi.)
+  - **large'da farklı bir yapı:** Etkinin %96'sı **katman 0'ın attention'ında**, diğer 23 katman tek başına sıfır. Ama katman 0'ın içinde hiçbir head tek başına bir şey yapmıyor; sadece 16'sı birlikte. Yani "mean reversion head'i" yok; ilk katman, geçmişin özetini toplu olarak çıkarıyor.
+  - Uzağa bakan head'lerin ortalamayı taşıdığı hipotezi hiçbir modelde desteklenmedi.
+- **Sınırlama:** large'da 0.96'nın iki açıklaması ayrılamadı: (a) katman 0'ın 16 head'i bilgiyi birlikte kodluyor (birinin eksiğini diğerleri kapatıyor), (b) katman 0 attention çıktısının büyüklüğü residual akımı baskılıyor, yamalamak pratikte residual'ı değiştiriyor. Ayırmak için katman 0 çıktısının normuna ve head alt kümelerine bakmak gerekir. base'de head başına kontrol, large'da (k0 dışında) head başına patching yok. Sadece encoder self-attention; MLP ve decoder yamalanmadı (small'da tüm head'ler birlikte 0.73: kalan kısım muhtemelen MLP/residual yolundan).
+- **Sonraki adım:** Gerçek veride hafıza (Deneme 16): aynı pencereyi 200 / 100 / 40 / 20 / 10 günlük geçmişle tahmin etmek.
+
 ---
 
 ## Genel özet
@@ -306,4 +342,5 @@ Not: Her değer için sadece 30 seri var; 0.1 civarındaki farklar gürültü ol
 - **Deneme 13 (attention pattern):** k0h2 son değere değil, yakın komşularına bakıyor (ort. uzaklık 8, düzgün dağılımda 67): yerel bir smoothing head'i. 16 head'de, ne kadar yerel bakıyorsa kapatılınca ortalamaya dönüş o kadar hızlanıyor (Spearman 0.68–0.74, p < 0.005). Hipotez: yerel head'ler tahmini kalıcılığa (random walk), global head'ler ortalamaya çekiyor.
 - **Deneme 14 (gerçek veri):** SPY, AAPL, BIST 100, EUR/USD, VIX'te k0h2 kapatılınca %10–90 aralığının kapsaması %70–74'ten %41–61'e düşüyor (model aşırı emin); kontrol head kapsamaya etkisiz. Sentetikte hataya katkı yapan head, gerçek veride **risk kalibrasyonu için gerekli.** VIX'te kapatmak tahmini iyileştirmiyor.
 - **Deneme 15 (activation patching + hafıza taraması):** Son K değer ortak, geçmiş farklı serilerle: model ortalamaya dönüşe büyük ölçüde **son ~10–20 değere** bakarak karar veriyor (K = 20'de geçmişin etkisi 0.88 → 0.07). Bu kısa etkin hafıza, ρ = 0.9'daki hatayı açıklıyor. Patching'de bilgi dağınık: hiçbir head %12'den fazlasını taşımıyor; uzağa bakan head'lerin ortalamayı taşıdığı hipotezi desteklenmedi. İlk tasarımdaki hatayı kontrol yakaladı.
-- Sıradaki soru: Etkin hafıza model büyüdükçe uzuyor mu (small, base); decoder cross-attention; trend için causal test.
+- **Deneme 15 (devam, dört model):** Etkin hafıza model boyutuyla **değişmiyor**: tiny, small, base ve large (8M → 710M) dördü de son ~10–20 değere bakıyor. Patching'de small ve base'de bilgi tüm head'lere dağınık (tümü birlikte 0.73 / 0.88, kontrol ≈ 0; hiçbir head ya da katman tek başına anlamlı değil). large'da etkinin %96'sı **katman 0'da** toplanıyor, ama o katmanın 16 head'inin hiçbiri tek başına bir şey yapmıyor.
+- Sıradaki soru: Gerçek veride hafıza (Deneme 16); decoder cross-attention; trend için causal test.

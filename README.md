@@ -11,7 +11,7 @@ Chronos'un hidden representation'ından (gizli temsil) **lineer olarak okunabild
 
 ## Yöntem
 Sentetik seriler (AR(1), random walk, drift'li random walk) kullanılıyor, çünkü doğru tahmin teoriden belli: reversion slope = ρ^h, aralık ∝ σ√h, eğim = drift.
-Model: `amazon/chronos-t5-tiny` (8M parametre, 4 encoder katmanı × 4 attention head).
+Model: `amazon/chronos-t5-tiny` (8M parametre, 4 encoder katmanı × 4 attention head); Deneme 15'te ayrıca chronos-t5-small (46M), base (200M) ve large (710M).
 
 | Adım | Soru | Yöntem | Kontroller |
 |---|---|---|---|
@@ -22,7 +22,7 @@ Model: `amazon/chronos-t5-tiny` (8M parametre, 4 encoder katmanı × 4 attention
 | 5. Head ablation (bottom-up) | Hangi bileşen? | 16 encoder head'ini tek tek kapatma | mean ve zero ablation, 3 seed |
 | 6. Attention pattern | O bileşen neye bakıyor? | Attention ağırlıkları | Düzgün dağılım |
 | 7. Gerçek veri | O bileşen gerçek piyasada ne işe yarıyor? | 5 gerçek seride k0h2 ablation | Komşu head (k0h1) ablation |
-| 8. Activation patching + hafıza | Ortalamaya dönüş bilgisi nereden geliyor? | Son K değeri ortak serilerle head yamalama ve K taraması | Başka bir random walk'tan yama |
+| 8. Activation patching + hafıza | Ortalamaya dönüş bilgisi nereden geliyor? Model büyüyünce değişiyor mu? | Son K değeri ortak serilerle head / katman yamalama ve K taraması; 4 model boyutu | Başka bir random walk'tan yama (head ve katman başına) |
 
 Adım 2–4 Representation Engineering'in (Zou vd., 2023) correlation / manipulation / termination çerçevesine karşılık geliyor.
 
@@ -36,6 +36,7 @@ Adım 2–4 Representation Engineering'in (Zou vd., 2023) correlation / manipula
 - **Mekanik:** Encoder'daki 16 head'den **katman 0, head 2** kapatılınca model ortalamaya teorideki hızla dönüyor (slope 0.59 → 0.35) ve oynaklığa daha güçlü tepki veriyor (3.36 → 4.39): iki hatanın ortak bir bileşeni (Deneme 12). Bu head son değere değil, **yakın komşularına** bakan yerel bir head (ortalama uzaklık 8 token); 16 head'de yerellik ile ablation etkisi korelasyonlu (Spearman 0.68–0.74, p < 0.005) (Deneme 13).
 - **Gerçek veri:** SPY, AAPL, BIST 100, EUR/USD ve VIX'te k0h2 kapatılınca %10–90 aralığının kapsaması %70–74'ten %41–61'e düşüyor (model aşırı emin); komşu head'i kapatmak etkisiz. Sentetik veride hataya katkı yapan head, gerçek veride **risk kalibrasyonu için gerekli** (Deneme 14).
 - **Etkin hafıza:** Son K değeri aynı, geçmişi farklı (ortalamaya dönen ya da random walk) serilerle: model ortalamaya dönüşe büyük ölçüde **son ~10–20 değere** bakarak karar veriyor (K = 20'de geçmişin etkisi 0.88 → 0.07). Bu, ρ = 0.9'daki hatayı açıklıyor. Activation patching'de bilgi tek bir head'de değil, dağınık (en büyük tek head %12) (Deneme 15).
+- **Model boyutu:** Etkin hafıza tiny, small, base ve large'da (8M → 710M) **aynı**: ~10–20 adım. Bilginin yeri değişiyor: small ve base'de tüm head'lere dağınık (tüm attention birlikte r = 0.73 / 0.88, kontrol ≈ 0), large'da %96'sı **katman 0'da**, ama o katmanın 16 head'inin hiçbiri tek başına yetmiyor (Deneme 15, `results/figures/exp15c_model_comparison.png`).
 
 ## Dosyalar
 | Dosya | Deneme | Ne yapıyor |
@@ -50,25 +51,29 @@ Adım 2–4 Representation Engineering'in (Zou vd., 2023) correlation / manipula
 | `attn_pattern.py` | 13 | Head'lerin attention deseni (yerellik, son değerlere odak, entropi) |
 | `real_data.py` | 14 | Gerçek piyasa verisinde (yfinance) k0h2 ablation: hata ve kapsama |
 | `activation_patching.py` | 15 | Hafıza taraması + head başına activation patching (varsayılan tiny; `python activation_patching.py small` / `base` / `large`) |
-| `colab_run.ipynb` | 15 | small / base / large çalıştırmaları için Google Colab (GPU) defteri |
+| `compare_models.py` | 15 | Dört modelin sonuç dosyalarından karşılaştırma grafiği (hafıza + patching) |
+| `real_data_memory.py` | 16 | Gerçek veride hafıza: aynı pencereyi 200 / 100 / 40 / 20 / 10 günlük geçmişle tahmin (varsayılan tiny; `python real_data_memory.py small` / `base` / `large`) |
+| `colab_run.ipynb` | 15–16 | small / base / large çalıştırmaları için Google Colab (GPU) defteri |
 
-Grafikler `results/figures/`, sayılar `results/` klasörüne kaydedilir. Bazı script'ler birbirinin fonksiyonlarını kullanır (`causal.py`, `steer_volatility.py`, `head_ablation.py`, `attn_pattern.py`); hepsi aynı klasörde çalıştırılmalı.
+Grafikler `results/figures/`, sayılar `results/` klasörüne kaydedilir. Gerçek fiyat verisi `data/` klasöründe (Deneme 14'te Yahoo Finance'ten indirildi). Bazı script'ler birbirinin fonksiyonlarını kullanır (`causal.py`, `steer_volatility.py`, `head_ablation.py`, `attn_pattern.py`); hepsi aynı klasörde çalıştırılmalı.
 
 ## Çalıştırma
 1. `requirements.txt` içindeki paketleri kur (PyCharm: *Settings → Project → Python Interpreter*, ya da `pip install -r requirements.txt`).
 2. İlgili dosyayı çalıştır (PyCharm: sağ tık → Run). Ayarlar her dosyanın başındaki `CONFIG` sözlüğünde.
+3. Büyük modeller (small / base / large) 8 GB RAM'li bir bilgisayarda belleği dolduruyor; bunlar `colab_run.ipynb` ile Google Colab GPU'sunda çalıştırıldı.
 
 ## Kayıtlar
-- [`notes/experiment_log.md`](notes/experiment_log.md): her denemenin hipotezi, değişikliği, sonucu, yorumu ve sınırlamaları (Deneme 1–15).
+- [`notes/experiment_log.md`](notes/experiment_log.md): her denemenin hipotezi, değişikliği, sonucu, yorumu ve sınırlamaları (Deneme 1–16).
 - [`presentation/sunum.pdf`](presentation/sunum.pdf): Sunum I slaytları (22 slayt).
 - [`notes/papers.md`](notes/papers.md): okunan 10 makalenin notları ve projeye bağlantıları.
 
 ## Sınırlamalar
-Küçük model (Tiny); sentetik veride 3–5 seed, gerçek veride tek seed. Müdahaleler encoder'da; decoder ve cross-attention henüz incelenmedi. Trend için causal test yapılmadı.
-Deneme 13'teki yerellik bulgusu 16 head üzerinde bir korelasyon; Deneme 15'te patching bu ilişkiyi doğrulamadı.
+Deneme 1–14 sadece Tiny'de; sentetik veride 3–5 seed, gerçek veride tek seed. Müdahaleler encoder'da; decoder ve cross-attention henüz incelenmedi. Trend için causal test yapılmadı.
+Deneme 13'teki yerellik bulgusu 16 head üzerinde bir korelasyon; Deneme 15'te patching bu ilişkiyi hiçbir model boyutunda doğrulamadı.
+large'da katman 0'daki etkinin "head'ler birlikte kodluyor" mu yoksa "çıktının büyüklüğü residual'ı baskılıyor" mu olduğu ayrılamadı.
 
 ## Sonraki adımlar
-Etkin hafızanın model boyutuyla değişimi (chronos-t5-small ve base, çalışıyor) · decoder cross-attention ablation · trend için causal test · gerçek veride çok seed.
+Gerçek veride hafıza (Deneme 16, `real_data_memory.py`) · large'da katman 0'ın iç yapısı · decoder cross-attention ablation · trend için causal test.
 
 ## Kaynaklar
 1. Ansari vd. (2024). *Chronos: Learning the Language of Time Series.* TMLR. arXiv:2403.07815
