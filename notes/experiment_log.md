@@ -327,6 +327,40 @@ Not: Her değer için sadece 30 seri var; 0.1 civarındaki farklar gürültü ol
 - **Sınırlama:** large'da 0.96'nın iki açıklaması ayrılamadı: (a) katman 0'ın 16 head'i bilgiyi birlikte kodluyor (birinin eksiğini diğerleri kapatıyor), (b) katman 0 attention çıktısının büyüklüğü residual akımı baskılıyor, yamalamak pratikte residual'ı değiştiriyor. Ayırmak için katman 0 çıktısının normuna ve head alt kümelerine bakmak gerekir. base'de head başına kontrol, large'da (k0 dışında) head başına patching yok. Sadece encoder self-attention; MLP ve decoder yamalanmadı (small'da tüm head'ler birlikte 0.73: kalan kısım muhtemelen MLP/residual yolundan).
 - **Sonraki adım:** Gerçek veride hafıza (Deneme 16): aynı pencereyi 200 / 100 / 40 / 20 / 10 günlük geçmişle tahmin etmek.
 
+## Deneme 16 – exp16_real_data_memory (tiny / small / base / large) – gerçek veride hafıza
+- **Soru:** Deneme 15'teki kısa etkin hafıza (~10–20 adım) gerçek fiyat serilerinde de geçerli mi? Model büyüdükçe değişiyor mu? VIX gibi ortalamaya dönen bir seride uzun dönem ortalaması tahmine giriyor mu?
+- **Yöntem:** `real_data_memory.py`. Deneme 14'ün verisi ve pencereleri (SPY, AAPL, BIST 100, EUR/USD, VIX; seri başına 60 pencere, 200 gün geçmiş, 10 gün tahmin). Aynı pencere modele son K günle verildi, K = 200 / 100 / 40 / 20 / 10. Ölçüler (h = 10, medyan tahmin): (1) tahmin farkı D = |medyan_K − medyan_200| / (σ_gün·√10), gürültü tabanı = aynı girdiyi farklı örnekleme seed'iyle çalıştırmak; (2) 200 günlük ortalamaya dönüş β; (3) göreli hata = MAE / naive MAE. Dört model, Colab A100, toplam ~12 dk.
+- **Sonuç:**
+
+  | (5 serinin ortalaması) | gürültü | D, K = 100 | 40 | 20 | 10 |
+  |---|---|---|---|---|---|
+  | tiny | 0.16 | 0.25 | 0.34 | 0.48 | 0.38 |
+  | small | 0.15 | 0.24 | 0.32 | 0.46 | 0.38 |
+  | base | 0.16 | 0.22 | 0.29 | 0.38 | 0.32 |
+  | large | 0.16 | 0.26 | 0.30 | 0.35 | 0.34 |
+
+  | Göreli hata (4 fiyat serisi) | K = 200 | 100 | 40 | 20 | 10 |
+  |---|---|---|---|---|---|
+  | tiny | 1.04 | 1.02 | 1.09 | 1.18 | 1.14 |
+  | small | 1.02 | 0.98 | 1.08 | 1.21 | 1.14 |
+  | base | 1.01 | 0.98 | 1.04 | 1.10 | 1.08 |
+  | large | 1.04 | 0.99 | 1.04 | 1.10 | 1.08 |
+
+  | VIX: 200 günlük ortalamaya dönüş β | tam geçmiş (200 gün) | son 20 gün |
+  |---|---|---|
+  | tiny | 0.02 | 0.49 |
+  | small | 0.15 | 0.40 |
+  | base | 0.27 | 0.30 |
+  | large | 0.17 | 0.31 |
+
+  Fiyatlarda β tam geçmişle −0.10 ile −0.01 arası (fiyat ortalamaya dönmez; beklenen).
+- **Yorum:**
+  - **Gerçek veride hafıza biraz daha uzun ama yine sınırlı:** 100 günden kısaltınca tahmin gürültünün 1.5 katı kadar değişiyor, 20 güne inince 2–3 katı. Doğruluk açısından 100 gün, 200 gün kadar iyi (hatta biraz daha iyi); 200 → 100 arasındaki geçmiş işe yaramıyor. 20 güne inince hata %10–20 artıyor.
+  - **Model büyüdükçe uzun geçmişe daha az bağımlı:** geçmiş 20 güne kısalınca tahminin değişmesi tiny/small'da 0.46–0.48, base/large'da 0.35–0.38; hatadaki artış da büyük modellerde yarı yarıya. Büyük modeller daha uzun hafıza kullanmıyor; kısa geçmişle de benzer tahmin üretiyor. Deneme 15 ile tutarlı.
+  - **VIX:** Uzun dönem ortalamasına dönüş, geçmiş kısalınca **artıyor** (tiny 0.02 → 0.49, large 0.17 → 0.31). Model VIX'in 200 günlük seviyesini uzun geçmişten çıkarıp kullanmıyor; ortalamaya dönüş eğilimi son günlerdeki hareketten geliyor ve uzun geçmişi görmek onu zayıflatıyor. Sentetik veride gördüğümüz "yavaş ortalamaya dönüşü küçümseme" hatasının gerçek veri karşılığı.
+- **Sınırlama:** Geçmişi kısaltmak, Chronos'un ölçekleme sabitini (bağlamın ortalama büyüklüğü) de değiştiriyor; D'nin bir kısmı hafızadan değil ölçek değişiminden gelebilir (Deneme 15'te ölçek eşitlenmişti, burada eşitlenmedi). 60 pencere, tek seed; D ve β seri bazında gürültülü (ör. tiny VIX β, K = 100'de −0.12). β basit bir doğrusal ölçü.
+- **Sonraki adım:** Ölçeği sabitleyerek tekrar (kısa bağlamı tam bağlamın ölçeğiyle tokenize etmek); VIX'te daha fazla pencere.
+
 ---
 
 ## Genel özet
@@ -343,4 +377,5 @@ Not: Her değer için sadece 30 seri var; 0.1 civarındaki farklar gürültü ol
 - **Deneme 14 (gerçek veri):** SPY, AAPL, BIST 100, EUR/USD, VIX'te k0h2 kapatılınca %10–90 aralığının kapsaması %70–74'ten %41–61'e düşüyor (model aşırı emin); kontrol head kapsamaya etkisiz. Sentetikte hataya katkı yapan head, gerçek veride **risk kalibrasyonu için gerekli.** VIX'te kapatmak tahmini iyileştirmiyor.
 - **Deneme 15 (activation patching + hafıza taraması):** Son K değer ortak, geçmiş farklı serilerle: model ortalamaya dönüşe büyük ölçüde **son ~10–20 değere** bakarak karar veriyor (K = 20'de geçmişin etkisi 0.88 → 0.07). Bu kısa etkin hafıza, ρ = 0.9'daki hatayı açıklıyor. Patching'de bilgi dağınık: hiçbir head %12'den fazlasını taşımıyor; uzağa bakan head'lerin ortalamayı taşıdığı hipotezi desteklenmedi. İlk tasarımdaki hatayı kontrol yakaladı.
 - **Deneme 15 (devam, dört model):** Etkin hafıza model boyutuyla **değişmiyor**: tiny, small, base ve large (8M → 710M) dördü de son ~10–20 değere bakıyor. Patching'de small ve base'de bilgi tüm head'lere dağınık (tümü birlikte 0.73 / 0.88, kontrol ≈ 0; hiçbir head ya da katman tek başına anlamlı değil). large'da etkinin %96'sı **katman 0'da** toplanıyor, ama o katmanın 16 head'inin hiçbiri tek başına bir şey yapmıyor.
-- Sıradaki soru: Gerçek veride hafıza (Deneme 16); decoder cross-attention; trend için causal test.
+- **Deneme 16 (gerçek veri, dört model):** Gerçek fiyatlarda 100 günden eski geçmiş doğruluğa katkı vermiyor; 20 güne inince hata %10–20 artıyor. Büyük modeller kısa geçmişe daha az duyarlı, yani daha uzun hafıza kullanmıyorlar. VIX'te 200 günlük ortalamaya dönüş, geçmiş kısalınca artıyor: model uzun dönem seviyesini kullanmıyor.
+- Sıradaki soru: large'da katman 0'ın iç yapısı; decoder cross-attention; trend için causal test.

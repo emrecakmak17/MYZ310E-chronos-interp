@@ -23,6 +23,7 @@ Model: `amazon/chronos-t5-tiny` (8M parametre, 4 encoder katmanı × 4 attention
 | 6. Attention pattern | O bileşen neye bakıyor? | Attention ağırlıkları | Düzgün dağılım |
 | 7. Gerçek veri | O bileşen gerçek piyasada ne işe yarıyor? | 5 gerçek seride k0h2 ablation | Komşu head (k0h1) ablation |
 | 8. Activation patching + hafıza | Ortalamaya dönüş bilgisi nereden geliyor? Model büyüyünce değişiyor mu? | Son K değeri ortak serilerle head / katman yamalama ve K taraması; 4 model boyutu | Başka bir random walk'tan yama (head ve katman başına) |
+| 9. Gerçek veride hafıza | Gerçek serilerde model geçmişin ne kadarını kullanıyor? | Aynı pencereyi 200 / 100 / 40 / 20 / 10 günlük geçmişle tahmin; 4 model boyutu | Gürültü tabanı (aynı girdi, farklı örnekleme) |
 
 Adım 2–4 Representation Engineering'in (Zou vd., 2023) correlation / manipulation / termination çerçevesine karşılık geliyor.
 
@@ -37,6 +38,7 @@ Adım 2–4 Representation Engineering'in (Zou vd., 2023) correlation / manipula
 - **Gerçek veri:** SPY, AAPL, BIST 100, EUR/USD ve VIX'te k0h2 kapatılınca %10–90 aralığının kapsaması %70–74'ten %41–61'e düşüyor (model aşırı emin); komşu head'i kapatmak etkisiz. Sentetik veride hataya katkı yapan head, gerçek veride **risk kalibrasyonu için gerekli** (Deneme 14).
 - **Etkin hafıza:** Son K değeri aynı, geçmişi farklı (ortalamaya dönen ya da random walk) serilerle: model ortalamaya dönüşe büyük ölçüde **son ~10–20 değere** bakarak karar veriyor (K = 20'de geçmişin etkisi 0.88 → 0.07). Bu, ρ = 0.9'daki hatayı açıklıyor. Activation patching'de bilgi tek bir head'de değil, dağınık (en büyük tek head %12) (Deneme 15).
 - **Model boyutu:** Etkin hafıza tiny, small, base ve large'da (8M → 710M) **aynı**: ~10–20 adım. Bilginin yeri değişiyor: small ve base'de tüm head'lere dağınık (tüm attention birlikte r = 0.73 / 0.88, kontrol ≈ 0), large'da %96'sı **katman 0'da**, ama o katmanın 16 head'inin hiçbiri tek başına yetmiyor (Deneme 15, `results/figures/exp15c_model_comparison.png`).
+- **Gerçek veride hafıza:** SPY, AAPL, BIST 100 ve EUR/USD'de 100 günden eski geçmiş doğruluğa katkı vermiyor; 20 güne inince hata %10–20 artıyor. Büyük modeller kısa geçmişe daha az duyarlı. VIX'te 200 günlük ortalamaya dönüş, geçmiş kısalınca **artıyor** (large: 0.17 → 0.31): model uzun dönem seviyesini kullanmıyor (Deneme 16).
 
 ## Dosyalar
 | Dosya | Deneme | Ne yapıyor |
@@ -71,9 +73,10 @@ Grafikler `results/figures/`, sayılar `results/` klasörüne kaydedilir. Gerçe
 Deneme 1–14 sadece Tiny'de; sentetik veride 3–5 seed, gerçek veride tek seed. Müdahaleler encoder'da; decoder ve cross-attention henüz incelenmedi. Trend için causal test yapılmadı.
 Deneme 13'teki yerellik bulgusu 16 head üzerinde bir korelasyon; Deneme 15'te patching bu ilişkiyi hiçbir model boyutunda doğrulamadı.
 large'da katman 0'daki etkinin "head'ler birlikte kodluyor" mu yoksa "çıktının büyüklüğü residual'ı baskılıyor" mu olduğu ayrılamadı.
+Deneme 16'da geçmişi kısaltmak Chronos'un ölçeğini de değiştiriyor; tahmin farkının bir kısmı bundan gelebilir.
 
 ## Sonraki adımlar
-Gerçek veride hafıza (Deneme 16, `real_data_memory.py`) · large'da katman 0'ın iç yapısı · decoder cross-attention ablation · trend için causal test.
+large'da katman 0'ın iç yapısı · Deneme 16'yı ölçek sabitlenerek tekrarlamak · decoder cross-attention ablation · trend için causal test.
 
 ## Kaynaklar
 1. Ansari vd. (2024). *Chronos: Learning the Language of Time Series.* TMLR. arXiv:2403.07815
